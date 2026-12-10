@@ -12,3 +12,6 @@ go.work
 go.work.sum 
 .env
 /docs/* 
+# public key JWT dari backoffice-service
+keys/
+*.pem

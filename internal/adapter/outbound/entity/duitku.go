@@ -6,6 +6,7 @@ package entity
 const (
 	DuitkuResultCodeSuccess = "00"
 	DuitkuResultCodePending = "01"
+	DuitkuResultCodeFailed  = "02"
 )
 
 type (
@@ -87,5 +88,9 @@ type (
 		MerchantUserId   string `json:"merchantUserId"`
 		Reference        string `json:"reference"`
 		Signature        string `json:"signature"`
+
+		// RawBody & RawHeader: payload mentah untuk audit log gateway_requests.
+		RawBody   string `json:"-"`
+		RawHeader string `json:"-"`
 	}
 )

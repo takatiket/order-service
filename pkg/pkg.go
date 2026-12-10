@@ -2,6 +2,7 @@ package pkg
 
 import (
 	"go-projects/order-service/config"
+	"go-projects/order-service/pkg/token"
 )
 
 type Package struct {
@@ -9,6 +10,7 @@ type Package struct {
 	Cache   *Redis
 	Log     *Logger
 	Storage *Storage
+	Token   *token.Manager
 }
 
 func NewPackage() (Package, error) {
@@ -40,10 +42,16 @@ func NewPackage() (Package, error) {
 		return Package{}, err
 	}
 
+	tokenManager, err := token.New()
+	if err != nil {
+		return Package{}, err
+	}
+
 	return Package{
 		DB:      sql,
 		Cache:   cache,
 		Log:     logger,
 		Storage: storage,
+		Token:   tokenManager,
 	}, nil
 }

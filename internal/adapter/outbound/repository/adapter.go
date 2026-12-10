@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"go-projects/order-service/internal/adapter/outbound/repository/gatewayRequest"
 	"go-projects/order-service/internal/adapter/outbound/repository/transaction"
 	"go-projects/order-service/internal/adapter/outbound/repository/user"
 	"go-projects/order-service/internal/adapter/outbound/repository/userRegistration"
@@ -16,6 +17,7 @@ type Repository struct {
 	UserTicket       userTicket.Repository
 	Transaction      transaction.Repository
 	UserRegistration userRegistration.Repository
+	GatewayRequest   gatewayRequest.Repository
 }
 
 func Register(container *dig.Container) error {
@@ -29,6 +31,9 @@ func Register(container *dig.Container) error {
 		return err
 	}
 	if err := container.Provide(userRegistration.New); err != nil {
+		return err
+	}
+	if err := container.Provide(gatewayRequest.New); err != nil {
 		return err
 	}
 

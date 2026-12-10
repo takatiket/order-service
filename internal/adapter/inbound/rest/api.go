@@ -13,8 +13,8 @@ func (i Inbound) ApiRoutes(app *fiber.App) {
 	})
 
 	v1Api := app.Group("order/v1")
-	user := v1Api.Group("users")
-	user.Get("/", i.User.GetAll)
+	// daftar user hanya untuk author/admin (lihat grup authors di bawah);
+	// tidak ada lagi GET /users publik.
 	v1Api.Post("/register", i.User.RegisterUser)
 
 	// browsing event kini di backoffice-service (GET /v1/api/events di sana).
@@ -23,19 +23,19 @@ func (i Inbound) ApiRoutes(app *fiber.App) {
 	ticket := v1Api.Group("tickets")
 	ticket.Post("/init-order", i.Ticket.InitOrder)
 	ticket.Post("/claim", i.Ticket.Purchase)
-	ticket.Post("/redeem", i.Ticket.Redeem)
+	// check-in oleh penyelenggara; service memastikan tiketnya milik event dia.
+	ticket.Post("/redeem", middleware.Auth(i.Package.Token, token.RoleAuthor, token.RoleAdmin), i.Ticket.Redeem)
 	// webhook publik Duitku (lihat DUITKU_CALLBACK_URL); otentikasi lewat
 	// signature body, bukan middleware auth.
 	ticket.Post("/purchase-callback", i.Ticket.PurchaseCallback)
 
-	// author area. Register/login/refresh dan CRUD event kini ada di
-	// backoffice-service; token yang diterbitkan di sana divalidasi di sini
-	// lewat JWT_SECRET yang sama (lihat readme.md).
+	// author area. Akun & login ada di identity-service (di sini token hanya
+	// diverifikasi); CRUD event ada di backoffice-service.
 	author := v1Api.Group("authors")
-	author.Use(middleware.Auth(token.RoleAuthor, token.RoleAdmin))
+	author.Use(middleware.Auth(i.Package.Token, token.RoleAuthor, token.RoleAdmin))
 
-	// pengelolaan user: pakai ulang daftar user yang sudah ada.
-	author.Get("/users", i.User.GetAll)
+	// daftar seluruh pembeli berisi data pribadi: khusus admin.
+	author.Get("/users", middleware.Auth(i.Package.Token, token.RoleAdmin), i.User.GetAll)
 
 	authorEvent := author.Group("events")
 	authorEvent.Get("/:id/tickets", i.Ticket.GetEventTickets)

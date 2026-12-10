@@ -18,9 +18,7 @@ const bearerPrefix = "Bearer "
 // Efek samping: menaruh user id & role di Locals dan menimpa header x-user-id
 // dengan id dari token, supaya handler lama yang membaca x-user-id tetap jalan
 // memakai identitas terautentikasi.
-func Auth(allowedRoles ...string) fiber.Handler {
-	manager := token.New()
-
+func Auth(manager *token.Manager, allowedRoles ...string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		authz := c.Get(fiber.HeaderAuthorization)
 		if !strings.HasPrefix(authz, bearerPrefix) {

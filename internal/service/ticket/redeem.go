@@ -3,62 +3,55 @@ package ticket
 import (
 	"context"
 	"errors"
-	obEntity "go-projects/order-service/internal/adapter/outbound/entity"
-	eventClient "go-projects/order-service/internal/adapter/outbound/externals/event"
-	entity "go-projects/order-service/internal/service/entity/ticket"
-	"go-projects/order-service/pkg/constants"
+	"strings"
 
-	"github.com/gofiber/fiber/v2/log"
+	obEntity "go-projects/order-service/internal/adapter/outbound/entity"
+	ticketRepo "go-projects/order-service/internal/adapter/outbound/repository/userTicket"
+	entity "go-projects/order-service/internal/service/entity/ticket"
+
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
+var ErrTicketCodeRequired = errors.New("ticket_code wajib diisi")
+
+// Redeem menandai tiket sudah dipakai (check-in). Validasi status, masa
+// berlaku, dan anti double-redeem ditegakkan oleh UPDATE bersyarat di
+// repository, jadi tidak perlu lock/trx terpisah di sini.
 func (s service) Redeem(ctx context.Context, request entity.RedeemRequest) error {
-	var orm = s.repository.DB
+	code := strings.TrimSpace(request.TicketCode)
+	if code == "" {
+		return ErrTicketCodeRequired
+	}
 
-	trx := orm.Begin()
-	defer func() {
-		if r := recover(); r != nil {
-			trx.Rollback()
+	// check-in hanya oleh pemilik event tiket tersebut (atau admin).
+	if !request.Actor.IsAdmin {
+		found, err := s.Repository.UserTicket.GetOneByCode(ctx, s.repository.DB, obEntity.UserTicket{Code: code})
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ticketRepo.ErrTicketNotFound
+			}
+			return err
 		}
-	}()
-
-	// check if ticket code is valid
-	userTicket, err := s.Repository.UserTicket.GetOneByCode(ctx, trx, obEntity.UserTicket{Code: request.TicketCode})
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		trx.Rollback()
-		return err
-	}
-
-	// check if ticket is already redeemed
-	if userTicket.Status == constants.TicketStatusRedeemed {
-		trx.Rollback()
-		return errors.New("ticket already redeemed")
-	}
-
-	// pastikan event tiket ini masih ada di backoffice-service.
-	_, err = s.External.Event.GetByID(ctx, userTicket.EventID)
-	if err != nil {
-		trx.Rollback()
-		if errors.Is(err, eventClient.ErrEventNotFound) {
-			log.Error("event not found for ticket", zap.Error(err))
-			return errors.New("ticket not found")
+		if err := s.authorizeEvent(ctx, found.EventID, request.Actor); err != nil {
+			return err
 		}
-		return err
 	}
 
-	// redeem the ticket by updating its status and redeemAt timestamp
-	err = s.Repository.UserTicket.RedeemTicket(ctx, trx, userTicket.Code)
+	ticket, err := s.Repository.UserTicket.RedeemTicket(ctx, s.repository.DB, code)
 	if err != nil {
-		trx.Rollback()
-		log.Error("Status update for ticket failed", zap.Error(err))
+		s.logger.Warn("ticket redeem rejected",
+			zap.String("ticket_code", code),
+			zap.Int64("event_id", ticket.EventID),
+			zap.Error(err),
+		)
 		return err
 	}
 
-	trx.Commit()
-
-	// publish email notification to the user
-
+	s.logger.Info("ticket redeemed",
+		zap.Int64("ticket_id", ticket.ID),
+		zap.Int64("event_id", ticket.EventID),
+	)
 	return nil
 }
 

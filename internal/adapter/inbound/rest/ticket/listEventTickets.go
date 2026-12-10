@@ -18,9 +18,9 @@ func (h *Handler) GetEventTickets(fctx *fiber.Ctx) error {
 		)
 	}
 
-	tickets, err := h.Service.Ticket.ListEventTickets(ctx, eventID)
+	tickets, err := h.Service.Ticket.ListEventTickets(ctx, eventID, actorFrom(fctx))
 	if err != nil {
-		return err
+		return ownerError(fctx, err)
 	}
 
 	return fctx.Status(fiber.StatusOK).JSON(

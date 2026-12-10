@@ -7,7 +7,11 @@ import (
 
 // ListEventTickets mengembalikan seluruh tiket sebuah event beserta email
 // peserta (pengelolaan sisi author).
-func (s service) ListEventTickets(ctx context.Context, eventID int64) (ucEntity.ListEventTicketsResponse, error) {
+func (s service) ListEventTickets(ctx context.Context, eventID int64, actor ucEntity.Actor) (ucEntity.ListEventTicketsResponse, error) {
+	if err := s.authorizeEvent(ctx, eventID, actor); err != nil {
+		return ucEntity.ListEventTicketsResponse{}, err
+	}
+
 	rows, err := s.Repository.UserTicket.ListByEventWithEmail(ctx, s.repository.DB, eventID)
 	if err != nil {
 		return ucEntity.ListEventTicketsResponse{}, err
@@ -16,5 +20,5 @@ func (s service) ListEventTickets(ctx context.Context, eventID int64) (ucEntity.
 }
 
 type IListEventTickets interface {
-	ListEventTickets(ctx context.Context, eventID int64) (ucEntity.ListEventTicketsResponse, error)
+	ListEventTickets(ctx context.Context, eventID int64, actor ucEntity.Actor) (ucEntity.ListEventTicketsResponse, error)
 }

@@ -1,10 +1,10 @@
 package token
 
 import (
+	"crypto/rsa"
 	"errors"
+	"fmt"
 	"os"
-	"strconv"
-	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -16,10 +16,13 @@ const (
 	RoleCustomer = "customer"
 )
 
-const (
-	typeAccess  = "access"
-	typeRefresh = "refresh"
-)
+const typeAccess = "access"
+
+// issuer: satu-satunya penerbit token yang dipercaya (identity-service).
+const issuer = "identity-service"
+
+// minKeyBits: batas bawah RSA untuk RS256 (RFC 7518 §3.3).
+const minKeyBits = 2048
 
 var ErrInvalidToken = errors.New("token tidak valid")
 
@@ -31,72 +34,61 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
+// Manager hanya memverifikasi token RS256 yang diterbitkan identity-service.
+// Service ini sengaja cuma memegang public key, jadi tidak bisa mencetak token.
 type Manager struct {
-	secret     []byte
-	accessTTL  time.Duration
-	refreshTTL time.Duration
+	publicKey *rsa.PublicKey
+	kid       string
 }
 
-// New membangun Manager dari env (dengan default aman untuk dev/test).
-func New() *Manager {
-	secret := os.Getenv("JWT_SECRET")
-	if secret == "" {
-		secret = "dev-secret-change-me"
+// New membangun Manager dari env. JWT_PUBLIC_KEY_FILE wajib diisi (tanpa
+// default) supaya service gagal start bila key belum dipasang.
+func New() (*Manager, error) {
+	path := os.Getenv("JWT_PUBLIC_KEY_FILE")
+	if path == "" {
+		return nil, errors.New("JWT_PUBLIC_KEY_FILE wajib diisi (path public key RSA PEM dari identity-service)")
 	}
-	return &Manager{
-		secret:     []byte(secret),
-		accessTTL:  time.Duration(intEnv("JWT_ACCESS_TTL_MIN", 15)) * time.Minute,
-		refreshTTL: time.Duration(intEnv("JWT_REFRESH_TTL_HOURS", 168)) * time.Hour,
-	}
-}
 
-func intEnv(key string, def int) int {
-	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			return n
-		}
-	}
-	return def
-}
-
-func (m *Manager) generate(userID int64, role, typ string, ttl time.Duration) (string, error) {
-	now := time.Now()
-	claims := Claims{
-		UserID: userID,
-		Role:   role,
-		Type:   typ,
-		RegisteredClaims: jwt.RegisteredClaims{
-			Subject:   strconv.FormatInt(userID, 10),
-			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
-		},
-	}
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(m.secret)
-}
-
-// GeneratePair menerbitkan access (short-lived) + refresh (long-lived) stateless.
-func (m *Manager) GeneratePair(userID int64, role string) (access, refresh string, expiresIn int64, err error) {
-	access, err = m.generate(userID, role, typeAccess, m.accessTTL)
+	pem, err := os.ReadFile(path)
 	if err != nil {
-		return
+		return nil, fmt.Errorf("gagal membaca JWT_PUBLIC_KEY_FILE: %w", err)
 	}
-	refresh, err = m.generate(userID, role, typeRefresh, m.refreshTTL)
+
+	key, err := jwt.ParseRSAPublicKeyFromPEM(pem)
 	if err != nil {
-		return
+		return nil, fmt.Errorf("JWT_PUBLIC_KEY_FILE bukan public key RSA PEM: %w", err)
 	}
-	expiresIn = int64(m.accessTTL.Seconds())
-	return
+
+	return NewWithKey(key)
 }
 
+// NewWithKey membangun Manager dari public key yang sudah di-load (dipakai test).
+func NewWithKey(key *rsa.PublicKey) (*Manager, error) {
+	if bits := key.N.BitLen(); bits < minKeyBits {
+		return nil, fmt.Errorf("public key RSA %d bit, minimal %d", bits, minKeyBits)
+	}
+
+	return &Manager{publicKey: key, kid: kid()}, nil
+}
+
+func kid() string {
+	if v := os.Getenv("JWT_KID"); v != "" {
+		return v
+	}
+	return "eventku"
+}
+
+// parse hanya menerima RS256: token HS256 yang "ditandatangani" pakai public key
+// (algorithm confusion) maupun alg none ditolak oleh WithValidMethods.
 func (m *Manager) parse(tokenStr, wantType string) (Claims, error) {
 	var claims Claims
 	tok, err := jwt.ParseWithClaims(tokenStr, &claims, func(t *jwt.Token) (any, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+		if kid, _ := t.Header["kid"].(string); kid != m.kid {
 			return nil, ErrInvalidToken
 		}
-		return m.secret, nil
-	})
-	if err != nil || !tok.Valid || claims.Type != wantType {
+		return m.publicKey, nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}), jwt.WithExpirationRequired(), jwt.WithIssuer(issuer))
+	if err != nil || !tok.Valid || claims.Type != wantType || claims.UserID <= 0 {
 		return Claims{}, ErrInvalidToken
 	}
 	return claims, nil
@@ -105,9 +97,4 @@ func (m *Manager) parse(tokenStr, wantType string) (Claims, error) {
 // ParseAccess memvalidasi access token dan mengembalikan klaimnya.
 func (m *Manager) ParseAccess(tokenStr string) (Claims, error) {
 	return m.parse(tokenStr, typeAccess)
-}
-
-// ParseRefresh memvalidasi refresh token dan mengembalikan klaimnya.
-func (m *Manager) ParseRefresh(tokenStr string) (Claims, error) {
-	return m.parse(tokenStr, typeRefresh)
 }

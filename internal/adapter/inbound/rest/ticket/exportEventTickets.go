@@ -24,9 +24,9 @@ func (h *Handler) ExportEventTickets(fctx *fiber.Ctx) error {
 		)
 	}
 
-	data, err := h.Service.Ticket.ListEventTickets(ctx, eventID)
+	data, err := h.Service.Ticket.ListEventTickets(ctx, eventID, actorFrom(fctx))
 	if err != nil {
-		return err
+		return ownerError(fctx, err)
 	}
 
 	buf, err := buildTicketsXLSX(data)

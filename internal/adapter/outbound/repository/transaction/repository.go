@@ -5,6 +5,7 @@ import "go-projects/order-service/pkg"
 type Repository interface {
 	ICreate
 	IUpdateStatus
+	IUpdatePayment
 	IGetByTxID
 }
 

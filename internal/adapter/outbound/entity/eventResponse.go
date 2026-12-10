@@ -10,6 +10,8 @@ type EventResponse struct {
 	Price     float64   `json:"price"`
 	StartDate time.Time `json:"start_date"`
 	EndDate   time.Time `json:"end_date"`
+	// AuthorID: id akun pemilik event di identity-service; 0 = belum ada pemilik.
+	AuthorID int64 `json:"author_id"`
 }
 
 // EventFormFieldsResponse adalah bentuk definisi formulir pendaftaran event

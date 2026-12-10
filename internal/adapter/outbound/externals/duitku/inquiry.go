@@ -2,7 +2,6 @@ package duitku
 
 import (
 	"context"
-	"net/http"
 
 	"go-projects/order-service/internal/adapter/outbound/entity"
 )
@@ -18,7 +17,7 @@ func (e *external) Inquiry(ctx context.Context, req entity.DuitkuInquiryRequest)
 	req.Signature = e.inquirySignature(req.MerchantOrderId, req.PaymentAmount)
 
 	var resp entity.DuitkuInquiryResponse
-	if err := e.http.Do(ctx, http.MethodPost, DuitkuInquiryEndpoint, req, &resp); err != nil {
+	if err := e.call(ctx, entity.GatewayActionInquiry, req.MerchantOrderId, DuitkuInquiryEndpoint, req, &resp); err != nil {
 		return entity.DuitkuInquiryResponse{}, err
 	}
 

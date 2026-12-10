@@ -13,6 +13,7 @@ type Cache interface {
 	ISetInitOrder
 	IClearInitOrder
 	IDecrTicketQuota
+	IIncrTicketQuota
 	ISetTicketQuota
 }
 

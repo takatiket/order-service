@@ -8,4 +8,8 @@ type PurchaseCallbackRequest struct {
 	ResultCode      string
 	Reference       string
 	Signature       string
+
+	// RawBody & RawHeader: payload mentah untuk audit log gateway_requests.
+	RawBody   string
+	RawHeader string
 }

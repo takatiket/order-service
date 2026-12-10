@@ -2,7 +2,9 @@ package ticket
 
 import (
 	"context"
+	"database/sql"
 	"strconv"
+	"time"
 
 	obEntity "go-projects/order-service/internal/adapter/outbound/entity"
 	ucEvent "go-projects/order-service/internal/service/entity/event"
@@ -11,6 +13,10 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
+
+// paymentExpiry: batas bayar transaksi berbayar. Dikirim ke Duitku sebagai
+// expiryPeriod (menit) dan disimpan sebagai transactions.expires_at.
+const paymentExpiry = 60 * time.Minute
 
 func (s service) Purchase(ctx context.Context, req ucEntity.PurchaseRequest) (response ucEntity.PurchaseResponse, err error) {
 	var (
@@ -97,10 +103,17 @@ func (s service) Purchase(ctx context.Context, req ucEntity.PurchaseRequest) (re
 		TxID:     cachedInitOrder.TxID,
 		UserID:   userId,
 		EventID:  event.ID,
-		AuthorID: 1,
+		AuthorID: sql.NullInt64{Int64: event.AuthorID, Valid: event.AuthorID > 0},
 		Status:   status,
 		Quantity: cachedInitOrder.Quantity,
 		Amount:   event.Price * float64(cachedInitOrder.Quantity),
+	}
+	if cachedInitOrder.Price != 0 {
+		expiresAt := time.Now().Add(paymentExpiry)
+		transaction.ExpiresAt = &expiresAt
+		if req.PaymentMethod != "" {
+			transaction.PaymentMethod = sql.NullString{String: req.PaymentMethod, Valid: true}
+		}
 	}
 	if err = s.Repository.Transaction.Create(ctx, trx, transaction); err != nil {
 		trx.Rollback()
@@ -146,11 +159,16 @@ func (s service) Purchase(ctx context.Context, req ucEntity.PurchaseRequest) (re
 		// TODO(email): distribusikan tiket ke email pendaftaran (belum ada login).
 		// Email tersimpan wajib di user_registrations; ambil via (user, event) lalu
 		// kirim lewat mailer. Pengiriman ditunda — mekanisme email menyusul.
+	}
 
-	} else {
-		// event berbayar: buat transaksi di Duitku, arahkan customer ke
-		// PaymentUrl. Kuota & tiket baru diproses saat callback sukses masuk
-		// (lihat PurchaseCallback) karena pembayaran belum tentu selesai di sini.
+	if err = trx.Commit().Error; err != nil {
+		return response, err
+	}
+
+	// Order sudah terbentuk; bersihkan cache init order (key tx_id).
+	s.Cache.Ticket.ClearInitOrder(ctx, obEntity.CacheInitOrderRequest{TxID: cachedInitOrder.TxID})
+
+	if cachedInitOrder.Price != 0 {
 		inquiryResp, inquiryErr := s.External.Duitku.Inquiry(ctx, obEntity.DuitkuInquiryRequest{
 			PaymentAmount:   int64(transaction.Amount),
 			PaymentMethod:   req.PaymentMethod,
@@ -164,22 +182,32 @@ func (s service) Purchase(ctx context.Context, req ucEntity.PurchaseRequest) (re
 				FirstName: emailLocalPart(req.Email),
 				Email:     req.Email,
 			},
-			ExpiryPeriod: 60,
+			ExpiryPeriod: int(paymentExpiry / time.Minute),
 		})
 		if inquiryErr != nil {
-			trx.Rollback()
+			// transaksi PENDING sudah ter-commit: batalkan & kembalikan slot
+			// Redis supaya tidak ada tagihan menggantung / sold out palsu.
+			if cancelErr := s.cancelPending(ctx, transaction, "duitku inquiry failed: "+inquiryErr.Error()); cancelErr != nil {
+				s.logger.Error("failed to cancel transaction after duitku inquiry failure",
+					zap.String("tx_id", cachedInitOrder.TxID),
+					zap.Error(cancelErr),
+				)
+			}
 			return response, inquiryErr
 		}
 		paymentUrl = inquiryResp.PaymentUrl
 		reference = inquiryResp.Reference
-	}
 
-	if err = trx.Commit().Error; err != nil {
-		return response, err
+		// gagal simpan reference tidak menggagalkan order: tagihan sudah terbit
+		// dan callback tetap dicocokkan lewat merchantOrderId (tx_id).
+		if saveErr := s.Repository.Transaction.UpdatePayment(ctx, orm, cachedInitOrder.TxID, reference, paymentUrl); saveErr != nil {
+			s.logger.Error("failed to save duitku payment reference",
+				zap.String("tx_id", cachedInitOrder.TxID),
+				zap.String("reference", reference),
+				zap.Error(saveErr),
+			)
+		}
 	}
-
-	// Order sudah terbentuk; bersihkan cache init order (key tx_id).
-	s.Cache.Ticket.ClearInitOrder(ctx, obEntity.CacheInitOrderRequest{TxID: cachedInitOrder.TxID})
 
 	response = ucEntity.PurchaseResponse{Status: status, PaymentUrl: paymentUrl, Reference: reference}
 	return response, nil

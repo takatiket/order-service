@@ -1,6 +1,6 @@
 MIGRATE_DIR := migration/sql
 
-.PHONY: migrate-up migrate-down migrate-step-up migrate-step-down migrate-version migrate-force migrate-create migrate-reset seed run build
+.PHONY: migrate-up migrate-down migrate-step-up migrate-step-down migrate-version migrate-force migrate-create migrate-reset seed run build test test-integration
 
 ## migrate-up: jalankan seluruh migration yang belum dipakai
 migrate-up:
@@ -55,3 +55,12 @@ run:
 build:
 	go build -o bin/app ./app
 	go build -o bin/migrate ./cmd/migrate
+
+## test: unit test (tanpa database)
+test:
+	go test ./...
+
+## test-integration: test alur transaksi terhadap Postgres embedded + miniredis
+## (unduhan binary Postgres pertama kali butuh internet, lalu di-cache)
+test-integration:
+	go test -tags integration -count=1 ./...
