@@ -1,0 +1,16 @@
+.git
+.github
+.claude
+.env
+.env.*
+!.env.example
+keys
+*.pem
+deploy
+docs
+*.md
+Makefile
+Dockerfile
+.dockerignore
+*.test
+coverage.*
