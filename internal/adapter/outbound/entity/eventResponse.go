@@ -12,6 +12,8 @@ type EventResponse struct {
 	EndDate   time.Time `json:"end_date"`
 	// AuthorID: id akun pemilik event di identity-service; 0 = belum ada pemilik.
 	AuthorID int64 `json:"author_id"`
+	// QuotaRemaining: stok final, dipakai rekonsiliasi counter Redis.
+	QuotaRemaining int64 `json:"quota_remaining"`
 }
 
 // EventFormFieldsResponse adalah bentuk definisi formulir pendaftaran event

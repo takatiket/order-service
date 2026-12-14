@@ -11,8 +11,10 @@ import (
 type External interface {
 	GetByID(ctx context.Context, id int64) (entity.EventResponse, error)
 	GetFormFieldsByEvent(ctx context.Context, id int64) ([]entity.EventFormField, error)
-	DecrementQuota(ctx context.Context, id, qty int64) error
-	IncrementQuota(ctx context.Context, id, qty int64) error
+	// reference (tx_id) membuat keduanya idempoten: potong sekali per reference,
+	// dan pengembalian hanya berlaku bila potongannya ada.
+	DecrementQuota(ctx context.Context, id, qty int64, reference string) error
+	IncrementQuota(ctx context.Context, id, qty int64, reference string) error
 }
 
 type external struct {

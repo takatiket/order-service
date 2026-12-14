@@ -4,5 +4,6 @@ package entity
 // menambah/mengurangi quota_remaining sebuah event (lihat
 // externals/event.Client.DecrementQuota / IncrementQuota).
 type QuotaRequest struct {
-	Quantity int64 `json:"quantity"`
+	Quantity  int64  `json:"quantity"`
+	Reference string `json:"reference,omitempty"`
 }

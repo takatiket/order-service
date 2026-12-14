@@ -218,6 +218,7 @@ func newEnv(t *testing.T) *env {
 		cache:      p.Cache,
 		repository: p.DB,
 		logger:     logger,
+		cfg:        config.DefaultReservationConfig(),
 	}
 
 	e := &env{t: t, svc: svc, redis: mr, backoff: fb, duitku: fd}
@@ -317,6 +318,7 @@ type fakeBackoffice struct {
 	mu        sync.Mutex
 	events    map[int64]obEntity.EventResponse
 	remaining map[int64]int64
+	holds     map[string]int64
 
 	decrementCalls atomic.Int64
 	incrementCalls atomic.Int64
@@ -326,7 +328,7 @@ type fakeBackoffice struct {
 }
 
 func newFakeBackoffice() *fakeBackoffice {
-	return &fakeBackoffice{events: map[int64]obEntity.EventResponse{}, remaining: map[int64]int64{}}
+	return &fakeBackoffice{events: map[int64]obEntity.EventResponse{}, remaining: map[int64]int64{}, holds: map[string]int64{}}
 }
 
 func (f *fakeBackoffice) add(ev obEntity.EventResponse, quota int64) {
@@ -349,6 +351,7 @@ func (f *fakeBackoffice) GetByID(_ context.Context, id int64) (obEntity.EventRes
 	if !ok {
 		return obEntity.EventResponse{}, eventClient.ErrEventNotFound
 	}
+	ev.QuotaRemaining = f.remaining[id]
 	return ev, nil
 }
 
@@ -356,7 +359,7 @@ func (f *fakeBackoffice) GetFormFieldsByEvent(context.Context, int64) ([]obEntit
 	return nil, nil
 }
 
-func (f *fakeBackoffice) DecrementQuota(_ context.Context, id, qty int64) error {
+func (f *fakeBackoffice) DecrementQuota(_ context.Context, id, qty int64, ref string) error {
 	f.decrementCalls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -370,18 +373,23 @@ func (f *fakeBackoffice) DecrementQuota(_ context.Context, id, qty int64) error 
 	if _, ok := f.events[id]; !ok {
 		return eventClient.ErrEventNotFound
 	}
+	if _, held := f.holds[ref]; held {
+		return nil
+	}
 	if f.remaining[id] < qty {
 		return eventClient.ErrInsufficientQuota
 	}
 	f.remaining[id] -= qty
+	f.holds[ref] = qty
 	return nil
 }
 
-func (f *fakeBackoffice) IncrementQuota(_ context.Context, id, qty int64) error {
+func (f *fakeBackoffice) IncrementQuota(_ context.Context, id, _ int64, ref string) error {
 	f.incrementCalls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.remaining[id] += qty
+	f.remaining[id] += f.holds[ref]
+	delete(f.holds, ref)
 	return nil
 }
 

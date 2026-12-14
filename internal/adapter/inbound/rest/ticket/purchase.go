@@ -22,8 +22,12 @@ func (h *Handler) Purchase(fctx *fiber.Ctx) error {
 	if err != nil {
 		// mayoritas error di checkout bersifat validasi/bisnis (email/opsi form,
 		// tx_id tidak valid) -> balas 400 dengan pesan jelas.
-		return fctx.Status(fiber.StatusBadRequest).JSON(
-			baseEntity.BaseResponse{}.ToResponse(err.Error(), fiber.StatusBadRequest, nil, nil),
+		status := reservationErrorStatus(err)
+		if status == fiber.StatusInternalServerError {
+			status = fiber.StatusBadRequest
+		}
+		return fctx.Status(status).JSON(
+			baseEntity.BaseResponse{}.ToResponse(err.Error(), status, nil, nil),
 		)
 	}
 

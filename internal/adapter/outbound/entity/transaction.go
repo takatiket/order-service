@@ -20,10 +20,10 @@ const (
 
 type Transaction struct {
 	BaseModel
-	ID              int64           `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
-	TxID            string          `gorm:"column:tx_id;not null;uniqueIndex" json:"tx_id"`
-	UserID          int64           `gorm:"column:user_id;not null;index" json:"user_id"`
-	EventID         int64           `gorm:"column:event_id;not null;index" json:"event_id"`
+	ID      int64  `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
+	TxID    string `gorm:"column:tx_id;not null;uniqueIndex" json:"tx_id"`
+	UserID  int64  `gorm:"column:user_id;not null;index" json:"user_id"`
+	EventID int64  `gorm:"column:event_id;not null;index" json:"event_id"`
 	// AuthorID: pemilik event (akun identity-service); NULL bila event belum ada pemilik.
 	AuthorID        sql.NullInt64   `gorm:"column:author_id;index" json:"author_id"`
 	Status          string          `gorm:"column:status;not null;default:PENDING;index" json:"status"`

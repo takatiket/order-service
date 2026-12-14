@@ -1,6 +1,9 @@
 package ticket
 
 import (
+	"time"
+
+	"go-projects/order-service/config"
 	"go-projects/order-service/internal/adapter/outbound"
 	"go-projects/order-service/pkg"
 )
@@ -11,6 +14,7 @@ type TicketService interface {
 	IRedeem
 	IInitOrder
 	IListEventTickets
+	ISweeper
 }
 
 type service struct {
@@ -18,6 +22,16 @@ type service struct {
 	cache      *pkg.Redis
 	repository *pkg.SQL
 	logger     *pkg.Logger
+	cfg        config.ReservationConfig
+	// now: nil = time.Now (diganti di test).
+	now func() time.Time
+}
+
+func (s service) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 func New(
@@ -29,5 +43,6 @@ func New(
 		cache:      pkg.Cache,
 		repository: pkg.DB,
 		logger:     pkg.Log,
+		cfg:        config.LoadReservationConfig(),
 	}
 }

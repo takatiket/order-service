@@ -1,6 +1,6 @@
 package ticket
 
-import "go-projects/order-service/internal/adapter/outbound/entity"
+import "time"
 
 type (
 	InitOrderRequest struct {
@@ -14,18 +14,7 @@ type (
 		EventID  int64  `json:"event_id"`
 		Quantity int64  `json:"quantity"`
 		Price    int64  `json:"price"`
+		// ExpiresAt: claim harus dilakukan sebelum waktu ini.
+		ExpiresAt time.Time `json:"expires_at"`
 	}
 )
-
-// ToObSetCache menyusun payload cache reservasi. tx_id & date diisi server-side
-// (date = tanggal event), harga dari event supaya tidak bisa dimanipulasi client.
-func (r InitOrderRequest) ToObSetCache(txID, date string, userId, price int64) entity.CacheInitOrderRequest {
-	return entity.CacheInitOrderRequest{
-		TxID:     txID,
-		EventID:  r.EventID,
-		Date:     date,
-		Quantity: r.Quantity,
-		UserID:   userId,
-		Price:    price,
-	}
-}

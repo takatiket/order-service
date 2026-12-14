@@ -14,48 +14,48 @@ import (
 	"go.uber.org/zap"
 )
 
-// paymentExpiry: batas bayar transaksi berbayar. Dikirim ke Duitku sebagai
-// expiryPeriod (menit) dan disimpan sebagai transactions.expires_at.
-const paymentExpiry = 60 * time.Minute
+// claimLock: lama reservasi dikunci untuk satu claim; jauh di atas durasi
+// request normal.
+const claimLock = 2 * time.Minute
 
 func (s service) Purchase(ctx context.Context, req ucEntity.PurchaseRequest) (response ucEntity.PurchaseResponse, err error) {
 	var (
 		orm                 = s.repository.DB
 		userIdCtx           = ctx.Value("x-user-id").(string)
 		userId, _           = strconv.ParseInt(userIdCtx, 10, 64)
-		quotaDecremented    bool
+		quotaTouched        bool
+		committed           bool
 		decrementedEventID  int64
 		decrementedQuantity int64
 		paymentUrl          string
 		reference           string
 	)
 
-	// Kompensasi saga: DecrementQuota kini panggilan HTTP ke backoffice-service,
-	// jadi tidak lagi ikut DB transaction lokal di bawah. Kalau langkah setelah
-	// decrement gagal (insert tiket / commit), kuota di backoffice-service harus
-	// dikembalikan manual di sini.
-	defer func() {
-		if err != nil && quotaDecremented {
-			if compErr := s.External.Event.IncrementQuota(context.Background(), decrementedEventID, decrementedQuantity); compErr != nil {
-				s.logger.Error("failed to compensate event quota after failed purchase",
-					zap.Int64("event_id", decrementedEventID),
-					zap.Int64("quantity", decrementedQuantity),
-					zap.Error(compErr),
-				)
-			}
-		}
-	}()
-
-	// ambil payload init order dari cache; reservasi di-key oleh tx_id yang
-	// sudah diterbitkan saat InitOrder.
-	cachedInitOrder, err := s.Cache.Ticket.GetInitOrder(ctx, obEntity.CacheInitOrderRequest{TxID: req.TxID})
+	// reservasi dikunci untuk claim ini; hanya pemiliknya yang bisa.
+	reservation, err := s.Cache.Ticket.LockReservation(ctx, req.TxID, userId, s.clock(), claimLock)
 	if err != nil {
 		return response, err
 	}
 
+	// Gagal sebelum transaksi tersimpan: lepas kunci supaya pembeli bisa mencoba
+	// lagi, dan kembalikan kuota final bila sempat dipotong. DecrementQuota
+	// adalah panggilan HTTP, tidak ikut DB transaction lokal; pengembaliannya
+	// berdasar tx_id sehingga aman walau hasil potongnya tidak diketahui.
+	defer func() {
+		if err == nil || committed {
+			return
+		}
+		if quotaTouched {
+			s.releaseQuotaHold(ctx, decrementedEventID, decrementedQuantity, req.TxID)
+		}
+		if unlockErr := s.Cache.Ticket.UnlockReservation(context.WithoutCancel(ctx), req.TxID); unlockErr != nil {
+			s.logger.Error("failed to unlock reservation", zap.String("tx_id", req.TxID), zap.Error(unlockErr))
+		}
+	}()
+
 	// ambil event dari backoffice-service (tanpa validasi tanggal; date sudah
 	// ditentukan server-side).
-	event, err := s.External.Event.GetByID(ctx, cachedInitOrder.EventID)
+	event, err := s.External.Event.GetByID(ctx, reservation.EventID)
 	if err != nil {
 		return response, err
 	}
@@ -86,7 +86,7 @@ func (s service) Purchase(ctx context.Context, req ucEntity.PurchaseRequest) (re
 
 	// if event are free, then the transaction is automatically successful and tickets are issued immediately.
 	status := obEntity.TransactionStatusPending
-	if cachedInitOrder.Price == 0 {
+	if reservation.Price == 0 {
 		status = obEntity.TransactionStatusSuccessful
 	}
 
@@ -100,16 +100,16 @@ func (s service) Purchase(ctx context.Context, req ucEntity.PurchaseRequest) (re
 	// tax/admin_fee/amount_deduction/promo dibiarkan nol/null; diisi setelah
 	// call payment gateway tersedia.
 	transaction := obEntity.Transaction{
-		TxID:     cachedInitOrder.TxID,
+		TxID:     reservation.TxID,
 		UserID:   userId,
 		EventID:  event.ID,
 		AuthorID: sql.NullInt64{Int64: event.AuthorID, Valid: event.AuthorID > 0},
 		Status:   status,
-		Quantity: cachedInitOrder.Quantity,
-		Amount:   event.Price * float64(cachedInitOrder.Quantity),
+		Quantity: reservation.Quantity,
+		Amount:   event.Price * float64(reservation.Quantity),
 	}
-	if cachedInitOrder.Price != 0 {
-		expiresAt := time.Now().Add(paymentExpiry)
+	if reservation.Price != 0 {
+		expiresAt := s.clock().Add(s.cfg.PaymentTTL)
 		transaction.ExpiresAt = &expiresAt
 		if req.PaymentMethod != "" {
 			transaction.PaymentMethod = sql.NullString{String: req.PaymentMethod, Valid: true}
@@ -131,18 +131,18 @@ func (s service) Purchase(ctx context.Context, req ucEntity.PurchaseRequest) (re
 	}
 
 	// Free event, issue tickets immediately. Paid event, wait for payment gateway callback to issue tickets.
-	if cachedInitOrder.Price == 0 {
+	if reservation.Price == 0 {
 		// decrement quota_remaining di backoffice-service. Ini panggilan HTTP,
 		// bukan lagi bagian dari trx lokal — lihat defer kompensasi di atas.
-		if err = s.External.Event.DecrementQuota(ctx, event.ID, cachedInitOrder.Quantity); err != nil {
+		quotaTouched = true
+		decrementedEventID = event.ID
+		decrementedQuantity = reservation.Quantity
+		if err = s.External.Event.DecrementQuota(ctx, event.ID, reservation.Quantity, reservation.TxID); err != nil {
 			trx.Rollback()
 			return response, err
 		}
-		quotaDecremented = true
-		decrementedEventID = event.ID
-		decrementedQuantity = cachedInitOrder.Quantity
 
-		for i := 0; i < int(cachedInitOrder.Quantity); i++ {
+		for i := 0; i < int(reservation.Quantity); i++ {
 			ticket := obEntity.UserTicket{
 				UserID:     userId,
 				EventID:    event.ID,
@@ -165,31 +165,36 @@ func (s service) Purchase(ctx context.Context, req ucEntity.PurchaseRequest) (re
 		return response, err
 	}
 
-	// Order sudah terbentuk; bersihkan cache init order (key tx_id).
-	s.Cache.Ticket.ClearInitOrder(ctx, obEntity.CacheInitOrderRequest{TxID: cachedInitOrder.TxID})
+	committed = true
 
-	if cachedInitOrder.Price != 0 {
+	// slot kini dipegang transaksi. Bila penghapusan gagal, sweeper yang
+	// membersihkan (transaksinya sudah ada, jadi slot tidak dikembalikan).
+	if dropErr := s.Cache.Ticket.CompleteReservation(context.WithoutCancel(ctx), reservation); dropErr != nil {
+		s.logger.Error("failed to drop claimed reservation", zap.String("tx_id", reservation.TxID), zap.Error(dropErr))
+	}
+
+	if reservation.Price != 0 {
 		inquiryResp, inquiryErr := s.External.Duitku.Inquiry(ctx, obEntity.DuitkuInquiryRequest{
 			PaymentAmount:   int64(transaction.Amount),
 			PaymentMethod:   req.PaymentMethod,
-			MerchantOrderId: cachedInitOrder.TxID,
+			MerchantOrderId: reservation.TxID,
 			ProductDetails:  event.Name,
 			Email:           req.Email,
 			ItemDetails: []obEntity.DuitkuItemDetail{
-				{Name: event.Name, Price: int64(event.Price), Quantity: cachedInitOrder.Quantity},
+				{Name: event.Name, Price: int64(event.Price), Quantity: reservation.Quantity},
 			},
 			CustomerDetail: obEntity.DuitkuCustomerDetail{
 				FirstName: emailLocalPart(req.Email),
 				Email:     req.Email,
 			},
-			ExpiryPeriod: int(paymentExpiry / time.Minute),
+			ExpiryPeriod: int(s.cfg.PaymentTTL / time.Minute),
 		})
 		if inquiryErr != nil {
 			// transaksi PENDING sudah ter-commit: batalkan & kembalikan slot
 			// Redis supaya tidak ada tagihan menggantung / sold out palsu.
 			if cancelErr := s.cancelPending(ctx, transaction, "duitku inquiry failed: "+inquiryErr.Error()); cancelErr != nil {
 				s.logger.Error("failed to cancel transaction after duitku inquiry failure",
-					zap.String("tx_id", cachedInitOrder.TxID),
+					zap.String("tx_id", reservation.TxID),
 					zap.Error(cancelErr),
 				)
 			}
@@ -200,9 +205,9 @@ func (s service) Purchase(ctx context.Context, req ucEntity.PurchaseRequest) (re
 
 		// gagal simpan reference tidak menggagalkan order: tagihan sudah terbit
 		// dan callback tetap dicocokkan lewat merchantOrderId (tx_id).
-		if saveErr := s.Repository.Transaction.UpdatePayment(ctx, orm, cachedInitOrder.TxID, reference, paymentUrl); saveErr != nil {
+		if saveErr := s.Repository.Transaction.UpdatePayment(ctx, orm, reservation.TxID, reference, paymentUrl); saveErr != nil {
 			s.logger.Error("failed to save duitku payment reference",
-				zap.String("tx_id", cachedInitOrder.TxID),
+				zap.String("tx_id", reservation.TxID),
 				zap.String("reference", reference),
 				zap.Error(saveErr),
 			)

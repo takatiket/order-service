@@ -20,7 +20,13 @@ func (h *Handler) InitOrder(fctx *fiber.Ctx) error {
 
 	response, err := h.Service.Ticket.InitOrder(ctx, request.ToUcEntity())
 	if err != nil {
-		return err
+		status := reservationErrorStatus(err)
+		if status == fiber.StatusInternalServerError {
+			return err
+		}
+		return fctx.Status(status).JSON(
+			baseEntity.BaseResponse{}.ToResponse(err.Error(), status, nil, nil),
+		)
 	}
 
 	return fctx.Status(fiber.StatusOK).JSON(

@@ -7,6 +7,7 @@ type Repository interface {
 	IUpdateStatus
 	IUpdatePayment
 	IGetByTxID
+	ISweep
 }
 
 type transaction struct {

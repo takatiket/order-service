@@ -116,8 +116,7 @@ func (s service) PurchaseCallback(ctx context.Context, req entity.PurchaseCallba
 }
 
 // completePaidTransaction menjalankan alur sukses (§4.3 IMPLEMENTATION_PLAN):
-// klaim PENDING -> PROCESSING, kurangi kuota final di backoffice, lalu terbitkan
-// tiket + SUCCESSFUL dalam satu trx lokal.
+// klaim PENDING -> PROCESSING lalu fulfilPaidTransaction.
 func (s service) completePaidTransaction(ctx context.Context, record obEntity.Transaction, log *zap.Logger) error {
 	claim := obEntity.Transaction{TxID: record.TxID, Status: obEntity.TransactionStatusProcessing}
 	if err := s.Repository.Transaction.UpdateStatus(ctx, s.repository.DB, claim, obEntity.TransactionStatusPending); err != nil {
@@ -126,7 +125,13 @@ func (s service) completePaidTransaction(ctx context.Context, record obEntity.Tr
 		}
 		return err
 	}
+	return s.fulfilPaidTransaction(ctx, record, log)
+}
 
+// fulfilPaidTransaction memproses transaksi PROCESSING: kurangi kuota final di
+// backoffice lalu terbitkan tiket + SUCCESSFUL dalam satu trx lokal. Aman
+// diulang (dipakai sweeper) karena potongan kuota idempoten per tx_id.
+func (s service) fulfilPaidTransaction(ctx context.Context, record obEntity.Transaction, log *zap.Logger) error {
 	event, err := s.External.Event.GetByID(ctx, record.EventID)
 	if err != nil {
 		if errors.Is(err, eventClient.ErrEventNotFound) {
@@ -139,9 +144,7 @@ func (s service) completePaidTransaction(ctx context.Context, record obEntity.Tr
 		validUntil = event.EndDate
 	}
 
-	// TODO(6.4): DecrementQuota belum idempoten; timeout setelah backoffice
-	// sempat mengurangi kuota lalu di-retry akan mengurangi dua kali.
-	if err := s.External.Event.DecrementQuota(ctx, record.EventID, record.Quantity); err != nil {
+	if err := s.External.Event.DecrementQuota(ctx, record.EventID, record.Quantity, record.TxID); err != nil {
 		// kegagalan permanen: uang sudah masuk tapi tiket tidak mungkin terbit.
 		if errors.Is(err, eventClient.ErrInsufficientQuota) || errors.Is(err, eventClient.ErrEventNotFound) {
 			return s.markRefundRequired(ctx, record, obEntity.TransactionStatusProcessing, err, true)
@@ -151,13 +154,12 @@ func (s service) completePaidTransaction(ctx context.Context, record obEntity.Tr
 	}
 
 	if err := s.issuePaidTickets(ctx, record, validUntil); err != nil {
-		if compErr := s.External.Event.IncrementQuota(context.WithoutCancel(ctx), record.EventID, record.Quantity); compErr != nil {
-			log.Error("failed to compensate event quota after failed ticket issuance",
-				zap.Int64("event_id", record.EventID),
-				zap.Int64("quantity", record.Quantity),
-				zap.Error(compErr),
-			)
+		// pemroses lain sudah memfinalkan: potongan kuotanya dipakai tiket itu,
+		// jangan dikembalikan.
+		if errors.Is(err, trxRepo.ErrStatusConflict) {
+			return s.concurrentOutcome(ctx, record.TxID)
 		}
+		s.releaseQuotaHold(ctx, record.EventID, record.Quantity, record.TxID)
 		return s.releaseClaim(ctx, record, err)
 	}
 

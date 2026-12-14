@@ -37,6 +37,8 @@ func (s service) cancelPending(ctx context.Context, record obEntity.Transaction,
 		zap.String("reason", reason),
 	)
 	s.releaseReservation(ctx, record)
+	// percobaan fulfilment yang timeout bisa meninggalkan potongan kuota final.
+	s.releaseQuotaHold(ctx, record.EventID, record.Quantity, record.TxID)
 	return nil
 }
 
@@ -101,6 +103,19 @@ func (s service) releaseReservation(ctx context.Context, record obEntity.Transac
 			zap.String("tx_id", record.TxID),
 			zap.Int64("event_id", record.EventID),
 			zap.Int64("quantity", record.Quantity),
+			zap.Error(err),
+		)
+	}
+}
+
+// releaseQuotaHold mengembalikan potongan kuota final milik tx_id di
+// backoffice-service. Tidak berefek bila tidak ada potongan.
+func (s service) releaseQuotaHold(ctx context.Context, eventID, quantity int64, txID string) {
+	if err := s.External.Event.IncrementQuota(context.WithoutCancel(ctx), eventID, quantity, txID); err != nil {
+		s.logger.Error("failed to return event quota",
+			zap.String("tx_id", txID),
+			zap.Int64("event_id", eventID),
+			zap.Int64("quantity", quantity),
 			zap.Error(err),
 		)
 	}
